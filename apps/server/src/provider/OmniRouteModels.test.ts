@@ -1,0 +1,132 @@
+import { assert, describe, it } from "@effect/vitest";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
+import * as Effect from "effect/Effect";
+import * as TestClock from "effect/testing/TestClock";
+import { afterEach, vi } from "vite-plus/test";
+
+import { filterOmniRouteModels, makeOmniRouteSnapshotFilter } from "./OmniRouteModels.ts";
+
+const model = (slug: string, extra: Partial<ServerProviderModel> = {}): ServerProviderModel => ({
+  slug,
+  name: slug,
+  isCustom: false,
+  capabilities: null,
+  ...extra,
+});
+const effort: ServerProviderModel["capabilities"] = {
+  optionDescriptors: [
+    { id: "effort", label: "Effort", type: "select", options: [{ id: "high", label: "High" }] },
+    { id: "contextWindow", label: "Context", type: "select", options: [{ id: "1m", label: "1M" }] },
+  ],
+};
+const catalog = [
+  "github/gpt-6.2-sol",
+  "cc/claude-sonnet-5-5",
+  "github/claude-sonnet-5.5",
+  "frontier",
+  "gemini/gemini-4-neon",
+  "groq/llama-4",
+];
+const filter = (driver: string, models: ReadonlyArray<ServerProviderModel>) =>
+  filterOmniRouteModels(ProviderDriverKind.make(driver), models, catalog);
+const slugs = (models: ReadonlyArray<ServerProviderModel>) => models.map((entry) => entry.slug);
+
+describe("filterOmniRouteModels", () => {
+  it("lists the GPT family for Codex with native controls and default", () => {
+    const result = filter("codex", [
+      model("gpt-6.2-sol", { isDefault: true, capabilities: effort }),
+      model("gpt-not-routed"),
+      model("my-own", { isCustom: true }),
+    ]);
+    assert.deepStrictEqual(slugs(result), ["github/gpt-6.2-sol", "my-own"]);
+    assert.isTrue(result[0]!.isDefault);
+    assert.deepStrictEqual(result[0]!.capabilities, effort);
+  });
+
+  it("lists the Claude family and keeps only the effort control", () => {
+    const result = filter("claudeAgent", [model("claude-sonnet-5-5", { capabilities: effort })]);
+    assert.deepStrictEqual(slugs(result), ["cc/claude-sonnet-5-5", "github/claude-sonnet-5.5"]);
+    assert.deepStrictEqual(
+      result[1]!.capabilities?.optionDescriptors?.map((descriptor) => descriptor.id),
+      ["effort"],
+    );
+  });
+
+  it("keeps only routed ACP entries the catalog serves, under the agent's own slugs", () => {
+    assert.deepStrictEqual(
+      slugs(
+        filter("acpRegistry", [
+          model('["omniroute","frontier"]'),
+          model("custom:omniroute:github/gpt-6.2-sol"),
+          model("omniroute/gemini/gemini-4-neon"),
+          model("omniroute/retired"),
+          // A direct backend whose ID happens to be in the catalog is not routed.
+          model("groq/llama-4"),
+        ]),
+      ),
+      [
+        '["omniroute","frontier"]',
+        "custom:omniroute:github/gpt-6.2-sol",
+        "omniroute/gemini/gemini-4-neon",
+      ],
+    );
+  });
+
+  it("matches exact IDs for agents that do not tag their provider", () => {
+    assert.deepStrictEqual(
+      slugs(filter("acpRegistry", [model("frontier"), model("claude-bare")])),
+      ["frontier"],
+    );
+  });
+
+  it("leaves an agent with no routable model unchanged", () => {
+    const models = [model("default", { isDefault: true })];
+    assert.strictEqual(filter("acpRegistry", models), models);
+  });
+});
+
+describe("makeOmniRouteSnapshotFilter", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const environment = [
+    { name: "OMNIROUTE_BASE_URL", value: "http://omni.test/v1/", sensitive: false },
+    { name: "OMNIROUTE_API_KEY", value: "k", sensitive: true },
+  ];
+  const snapshot = {
+    enabled: true,
+    models: [model("frontier"), model("unrouted")],
+  } as unknown as ServerProvider;
+  const driver = ProviderDriverKind.make("acpRegistry");
+
+  it.effect("is off unless the instance opts in", () =>
+    Effect.gen(function* () {
+      assert.isUndefined(yield* makeOmniRouteSnapshotFilter(driver, []));
+    }),
+  );
+
+  it.effect("caches the catalog and keeps the last good one through an outage", () =>
+    Effect.gen(function* () {
+      let up = false;
+      const fetchStub = vi.fn(async (_url: URL, _init: RequestInit) =>
+        up ? Response.json({ data: [{ id: "frontier" }] }) : new Response("", { status: 503 }),
+      );
+      vi.stubGlobal("fetch", fetchStub);
+      const apply = (yield* makeOmniRouteSnapshotFilter(driver, environment))!;
+
+      assert.deepStrictEqual(slugs((yield* apply(snapshot)).models), ["frontier", "unrouted"]);
+      up = true;
+      yield* TestClock.adjust("21 seconds");
+      assert.deepStrictEqual(slugs((yield* apply(snapshot)).models), ["frontier"]);
+      yield* apply(snapshot);
+      assert.strictEqual(fetchStub.mock.calls.length, 2);
+      up = false;
+      yield* TestClock.adjust("21 seconds");
+      assert.deepStrictEqual(slugs((yield* apply(snapshot)).models), ["frontier"]);
+      assert.strictEqual(
+        String(fetchStub.mock.calls[0]![0]),
+        "http://omni.test/v1/models?kind=chat",
+      );
+      assert.deepStrictEqual(fetchStub.mock.calls[0]![1].headers, { Authorization: "Bearer k" });
+    }),
+  );
+});
