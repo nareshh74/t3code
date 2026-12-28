@@ -110,9 +110,7 @@ const withLivePresentation = (
   instance: ProviderInstance,
   created: ProviderInstanceConfig,
   defaultSnapshotDisplayName: string | undefined,
-  routeModels:
-    | ((snapshot: ServerProvider) => Effect.Effect<ServerProvider>)
-    | undefined,
+  routeModels: ((snapshot: ServerProvider) => Effect.Effect<ServerProvider>) | undefined,
 ) => {
   let current = created;
   const restamp = <S extends ServerProvider>(snapshot: S): S => {

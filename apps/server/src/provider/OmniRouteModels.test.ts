@@ -44,6 +44,14 @@ describe("filterOmniRouteModels", () => {
     assert.deepStrictEqual(result[0]!.capabilities, effort);
   });
 
+  it("moves the default to the next native model OmniRoute serves", () => {
+    const result = filter("codex", [model("gpt-9", { isDefault: true }), model("gpt-6.2-sol")]);
+    assert.deepStrictEqual(
+      result.filter((entry) => entry.isDefault).map((entry) => entry.slug),
+      ["github/gpt-6.2-sol"],
+    );
+  });
+
   it("lists the Claude family and keeps only the effort control", () => {
     const result = filter("claudeAgent", [model("claude-sonnet-5-5", { capabilities: effort })]);
     assert.deepStrictEqual(slugs(result), ["cc/claude-sonnet-5-5", "github/claude-sonnet-5.5"]);

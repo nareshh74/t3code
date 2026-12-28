@@ -39,31 +39,31 @@ function familyModels(
   catalogIds: ReadonlyArray<string>,
 ): ReadonlyArray<ServerProviderModel> {
   const byKey = new Map(native.map((model) => [nativeKey(model.slug), model]));
-  let defaultKey = native.find((model) => model.isDefault)?.slug;
-  defaultKey = defaultKey && nativeKey(defaultKey);
-  return catalogIds
-    .filter((id) => family.test(baseName(id)))
-    .map((slug) => {
-      const key = nativeKey(slug);
-      let capabilities = byKey.get(key)?.capabilities ?? null;
-      // Claude Code passes effort through for IDs it does not know, but no other control.
-      if (capabilities && driver === "claudeAgent") {
-        capabilities = createModelCapabilities({
-          optionDescriptors: (capabilities.optionDescriptors ?? []).filter(
-            (descriptor) => descriptor.id === "effort",
-          ),
-        });
-      }
-      const isDefault = key === defaultKey;
-      if (isDefault) defaultKey = undefined;
-      return {
-        slug,
-        name: slug,
-        isCustom: false,
-        ...(isDefault ? { isDefault } : {}),
-        capabilities,
-      };
-    });
+  const ids = catalogIds.filter((id) => family.test(baseName(id)));
+  // The agent's default may not be routed; then take its next model that is.
+  const preferred = [...native].sort((a, b) => Number(!!b.isDefault) - Number(!!a.isDefault));
+  const defaultId =
+    preferred.flatMap(
+      (model) => ids.find((id) => nativeKey(id) === nativeKey(model.slug)) ?? [],
+    )[0] ?? ids[0];
+  return ids.map((slug) => {
+    let capabilities = byKey.get(nativeKey(slug))?.capabilities ?? null;
+    // Claude Code passes effort through for IDs it does not know, but no other control.
+    if (capabilities && driver === "claudeAgent") {
+      capabilities = createModelCapabilities({
+        optionDescriptors: (capabilities.optionDescriptors ?? []).filter(
+          (descriptor) => descriptor.id === "effort",
+        ),
+      });
+    }
+    return {
+      slug,
+      name: slug,
+      isCustom: false,
+      ...(slug === defaultId ? { isDefault: true } : {}),
+      capabilities,
+    };
+  });
 }
 
 export function filterOmniRouteModels(
@@ -117,7 +117,8 @@ export const makeOmniRouteSnapshotFilter = Effect.fn("makeOmniRouteSnapshotFilte
   const url = baseUrl && URL.parse(`${baseUrl.replace(/\/+$/u, "")}/models?kind=chat`);
   if (!url) return undefined;
   const hostEnvironment = yield* HostProcess.Environment;
-  const key = variable("OMNIROUTE_API_KEY") ?? (hostEnvironment.OMNIROUTE_API_KEY?.trim() || undefined);
+  const key =
+    variable("OMNIROUTE_API_KEY") ?? (hostEnvironment.OMNIROUTE_API_KEY?.trim() || undefined);
 
   let lastGood: ReadonlyArray<string> = [];
   const catalog = yield* Effect.tryPromise((signal) => fetchCatalogIds(url, key, signal)).pipe(
