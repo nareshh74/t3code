@@ -10,6 +10,11 @@ import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/ser
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import * as Effect from "effect/Effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as Schema from "effect/Schema";
 
 // Codex and Claude Code accept any ID, so they list their own family from the whole catalog.
 const FAMILIES: Readonly<Record<string, RegExp>> = {
@@ -91,20 +96,7 @@ export function filterOmniRouteModels(
   return [...routed, ...models.filter((model) => model.isCustom && !listed.has(model.slug))];
 }
 
-async function fetchCatalogIds(url: URL, key: string | undefined, signal: AbortSignal) {
-  const response = await fetch(url, {
-    signal,
-    // Never carry the credential to another host.
-    redirect: "error",
-    headers: key ? { Authorization: `Bearer ${key}` } : {},
-  });
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new Error(`OmniRoute model catalog returned ${response.status}`);
-  }
-  const body = (await response.json()) as { data?: ReadonlyArray<{ id?: unknown } | null> };
-  return [...new Set((body.data ?? []).flatMap((row) => String(row?.id ?? "").trim() || []))];
-}
+const Catalog = Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.String })) });
 
 /** `undefined` when the instance does not opt in. */
 export const makeOmniRouteSnapshotFilter = Effect.fn("makeOmniRouteSnapshotFilter")(function* (
@@ -119,16 +111,29 @@ export const makeOmniRouteSnapshotFilter = Effect.fn("makeOmniRouteSnapshotFilte
   const hostEnvironment = yield* HostProcess.Environment;
   const key =
     variable("OMNIROUTE_API_KEY") ?? (hostEnvironment.OMNIROUTE_API_KEY?.trim() || undefined);
+  const fetch = yield* FetchHttpClient.Fetch;
+  const request = HttpClientRequest.get(url);
 
   let lastGood: ReadonlyArray<string> = [];
-  const catalog = yield* Effect.tryPromise((signal) => fetchCatalogIds(url, key, signal)).pipe(
+  const catalog = yield* HttpClient.execute(
+    key ? HttpClientRequest.bearerToken(request, key) : request,
+  ).pipe(
+    Effect.flatMap(HttpClientResponse.filterStatusOk),
+    Effect.flatMap((response) => response.json),
+    Effect.flatMap(Schema.decodeUnknownEffect(Catalog)),
+    // The client stays private so the registry's requirements do not grow.
+    Effect.provide(FetchHttpClient.layer),
+    Effect.provideService(FetchHttpClient.Fetch, fetch),
+    // Never carry the credential to another host.
+    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
     Effect.timeout("10 seconds"),
-    Effect.tap((ids) => Effect.sync(() => (lastGood = ids))),
-    Effect.catch((error) =>
-      Effect.logWarning("Could not read the OmniRoute model catalog", { error }).pipe(
-        Effect.map(() => lastGood),
-      ),
+    Effect.tap(({ data }) =>
+      Effect.sync(() => (lastGood = [...new Set(data.flatMap((row) => row.id.trim() || []))])),
     ),
+    Effect.catch((error) =>
+      Effect.logWarning("Could not read the OmniRoute model catalog", { error }),
+    ),
+    Effect.map(() => lastGood),
     Effect.cachedWithTTL("20 seconds"),
   );
 

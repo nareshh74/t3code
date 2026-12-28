@@ -2,8 +2,8 @@ import { assert, describe, it } from "@effect/vitest";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider, ServerProviderModel } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as TestClock from "effect/testing/TestClock";
-import { afterEach, vi } from "vite-plus/test";
 
 import { filterOmniRouteModels, makeOmniRouteSnapshotFilter } from "./OmniRouteModels.ts";
 
@@ -95,7 +95,6 @@ describe("filterOmniRouteModels", () => {
 });
 
 describe("makeOmniRouteSnapshotFilter", () => {
-  afterEach(() => vi.unstubAllGlobals());
   const environment = [
     { name: "OMNIROUTE_BASE_URL", value: "http://omni.test/v1/", sensitive: false },
     { name: "OMNIROUTE_API_KEY", value: "k", sensitive: true },
@@ -106,35 +105,47 @@ describe("makeOmniRouteSnapshotFilter", () => {
   } as unknown as ServerProvider;
   const driver = ProviderDriverKind.make("acpRegistry");
 
+  let up = false;
+  const requests: Array<{ url: string; authorization: string | null; redirect: string }> = [];
+  const fetchStub = ((input, init) => {
+    requests.push({
+      url: String(input),
+      authorization: new Headers(init?.headers).get("authorization"),
+      redirect: String(init?.redirect),
+    });
+    return Promise.resolve(
+      up ? Response.json({ data: [{ id: "frontier" }] }) : new Response("", { status: 503 }),
+    );
+  }) as typeof globalThis.fetch;
+  const make = (variables: typeof environment) =>
+    makeOmniRouteSnapshotFilter(driver, variables).pipe(
+      Effect.provideService(FetchHttpClient.Fetch, fetchStub),
+    );
+
   it.effect("is off unless the instance opts in", () =>
     Effect.gen(function* () {
-      assert.isUndefined(yield* makeOmniRouteSnapshotFilter(driver, []));
+      assert.isUndefined(yield* make([]));
     }),
   );
 
   it.effect("caches the catalog and keeps the last good one through an outage", () =>
     Effect.gen(function* () {
-      let up = false;
-      const fetchStub = vi.fn(async (_url: URL, _init: RequestInit) =>
-        up ? Response.json({ data: [{ id: "frontier" }] }) : new Response("", { status: 503 }),
-      );
-      vi.stubGlobal("fetch", fetchStub);
-      const apply = (yield* makeOmniRouteSnapshotFilter(driver, environment))!;
+      const apply = (yield* make(environment))!;
 
       assert.deepStrictEqual(slugs((yield* apply(snapshot)).models), ["frontier", "unrouted"]);
       up = true;
       yield* TestClock.adjust("21 seconds");
       assert.deepStrictEqual(slugs((yield* apply(snapshot)).models), ["frontier"]);
       yield* apply(snapshot);
-      assert.strictEqual(fetchStub.mock.calls.length, 2);
+      assert.strictEqual(requests.length, 2);
       up = false;
       yield* TestClock.adjust("21 seconds");
       assert.deepStrictEqual(slugs((yield* apply(snapshot)).models), ["frontier"]);
-      assert.strictEqual(
-        String(fetchStub.mock.calls[0]![0]),
-        "http://omni.test/v1/models?kind=chat",
-      );
-      assert.deepStrictEqual(fetchStub.mock.calls[0]![1].headers, { Authorization: "Bearer k" });
+      assert.deepStrictEqual(requests[0], {
+        url: "http://omni.test/v1/models?kind=chat",
+        authorization: "Bearer k",
+        redirect: "error",
+      });
     }),
   );
 });
