@@ -81,11 +81,9 @@ describe("filterOmniRouteModels", () => {
     );
   });
 
-  it("matches exact IDs for agents that do not tag their provider", () => {
-    assert.deepStrictEqual(
-      slugs(filter("acpRegistry", [model("frontier"), model("claude-bare")])),
-      ["frontier"],
-    );
+  it("keeps opaque ACP model IDs even when only one exactly matches the gateway", () => {
+    const models = [model("frontier"), model("gateway/claude-bare", { isDefault: true })];
+    assert.strictEqual(filter("acpRegistry", models), models);
   });
 
   it("leaves an agent with no routable model unchanged", () => {
@@ -101,7 +99,7 @@ describe("makeOmniRouteSnapshotFilter", () => {
   ];
   const snapshot = {
     enabled: true,
-    models: [model("frontier"), model("unrouted")],
+    models: [model("omniroute/frontier"), model("omniroute/retired")],
   } as unknown as ServerProvider;
   const driver = ProviderDriverKind.make("acpRegistry");
 
@@ -132,15 +130,18 @@ describe("makeOmniRouteSnapshotFilter", () => {
     Effect.gen(function* () {
       const apply = (yield* make(environment))!;
 
-      assert.deepStrictEqual(slugs((yield* apply(snapshot)).models), ["frontier", "unrouted"]);
+      assert.deepStrictEqual(slugs((yield* apply(snapshot)).models), [
+        "omniroute/frontier",
+        "omniroute/retired",
+      ]);
       up = true;
       yield* TestClock.adjust("21 seconds");
-      assert.deepStrictEqual(slugs((yield* apply(snapshot)).models), ["frontier"]);
+      assert.deepStrictEqual(slugs((yield* apply(snapshot)).models), ["omniroute/frontier"]);
       yield* apply(snapshot);
       assert.strictEqual(requests.length, 2);
       up = false;
       yield* TestClock.adjust("21 seconds");
-      assert.deepStrictEqual(slugs((yield* apply(snapshot)).models), ["frontier"]);
+      assert.deepStrictEqual(slugs((yield* apply(snapshot)).models), ["omniroute/frontier"]);
       assert.deepStrictEqual(requests[0], {
         url: "http://omni.test/v1/models?kind=chat",
         authorization: "Bearer k",
