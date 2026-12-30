@@ -1,6 +1,6 @@
 /**
- * Instances that set `OMNIROUTE_BASE_URL` send inference through OmniRoute, so their picker
- * offers what OmniRoute serves instead of everything the agent advertises.
+ * Use the OmniRoute catalog for drivers with a known model family or agents that explicitly
+ * tag their routed model IDs.
  */
 import type {
   ProviderDriverKind,
@@ -83,14 +83,13 @@ export function filterOmniRouteModels(
     routed = familyModels(driver, family, advertised, catalogIds);
   } else {
     const served = new Set(catalogIds);
-    // An agent that names its providers also lists direct backends, which skip OmniRoute.
-    const tagged = advertised.filter((model) => routedId(model.slug) !== undefined);
-    routed =
-      tagged.length > 0
-        ? tagged.filter((model) => served.has(routedId(model.slug)!))
-        : advertised.filter((model) => served.has(model.slug));
+    // ACP selector IDs are opaque; a bare ID matching the gateway does not identify a route.
+    routed = advertised.filter((model) => {
+      const id = routedId(model.slug);
+      return id !== undefined && served.has(id);
+    });
   }
-  // Nothing routable (an agent with no model choice) keeps its own list.
+  // If no routed IDs match, keep the agent's catalog.
   if (routed.length === 0) return models;
   const listed = new Set(routed.map((model) => model.slug));
   return [...routed, ...models.filter((model) => model.isCustom && !listed.has(model.slug))];
